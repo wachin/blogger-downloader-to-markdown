@@ -48,8 +48,28 @@
         <translation>Crear carpeta automáticamente desde el título</translation>
     </message>
     <message>
+        <source>Download entire blog (all posts)</source>
+        <translation>Descargar blog completo (todas las entradas)</translation>
+    </message>
+    <message>
+        <source>Date-based Folder Naming</source>
+        <translation>Nomenclatura de Carpetas con Fecha</translation>
+    </message>
+    <message>
+        <source>Add date prefix to folder name</source>
+        <translation>Agregar prefijo de fecha al nombre de la carpeta</translation>
+    </message>
+    <message>
+        <source>Date format:</source>
+        <translation>Formato de fecha:</translation>
+    </message>
+    <message>
         <source>Download Blog Post</source>
         <translation>Descargar Entrada del Blog</translation>
+    </message>
+    <message>
+        <source>About</source>
+        <translation>Acerca de</translation>
     </message>
     <message>
         <source>Progress</source>
@@ -60,20 +80,16 @@
         <translation>Listo</translation>
     </message>
     <message>
-        <source>Language Change</source>
-        <translation>Cambio de Idioma</translation>
-    </message>
-    <message>
-        <source>Language will be applied on next restart</source>
-        <translation>El idioma se aplicará en el próximo reinicio</translation>
-    </message>
-    <message>
         <source>Select Output Folder</source>
         <translation>Seleccionar Carpeta de Salida</translation>
     </message>
     <message>
         <source>Missing URL</source>
         <translation>Falta la URL</translation>
+    </message>
+    <message>
+        <source>Please enter a blog URL</source>
+        <translation>Por favor ingresa la URL del blog</translation>
     </message>
     <message>
         <source>Please enter a blog post URL</source>
@@ -127,6 +143,18 @@
         <translation>Título</translation>
     </message>
     <message>
+        <source>Date found</source>
+        <translation>Fecha encontrada</translation>
+    </message>
+    <message>
+        <source>Date not found, using current date</source>
+        <translation>Fecha no encontrada, usando fecha actual</translation>
+    </message>
+    <message>
+        <source>Extracting publication date...</source>
+        <translation>Extrayendo fecha de publicación...</translation>
+    </message>
+    <message>
         <source>Could not find post content</source>
         <translation>No se pudo encontrar el contenido de la entrada</translation>
     </message>
@@ -169,6 +197,57 @@
     <message>
         <source>Unexpected error</source>
         <translation>Error inesperado</translation>
+    </message>
+    <message>
+        <source>Fetching blog post list...</source>
+        <translation>Obteniendo lista de entradas del blog...</translation>
+    </message>
+    <message>
+        <source>Error fetching blog feed</source>
+        <translation>Error al obtener el feed del blog</translation>
+    </message>
+    <message>
+        <source>No posts found in blog</source>
+        <translation>No se encontraron entradas en el blog</translation>
+    </message>
+    <message>
+        <source>Posts found</source>
+        <translation>Entradas encontradas</translation>
+    </message>
+    <message>
+        <source>Blog folder</source>
+        <translation>Carpeta del blog</translation>
+    </message>
+    <message>
+        <source>Blog download completed</source>
+        <translation>Descarga del blog completada</translation>
+    </message>
+    <message>
+        <source>Failed posts</source>
+        <translation>Entradas fallidas</translation>
+    </message>
+    <message>
+        <source>Blog download completed successfully!</source>
+        <translation>¡Blog descargado exitosamente!</translation>
+    </message>
+    <message>
+        <source>Blog downloaded with some errors</source>
+        <translation>Blog descargado con algunos errores</translation>
+    </message>
+</context>
+<context>
+    <name>AboutDialog</name>
+    <message>
+        <source>About Blog Downloader</source>
+        <translation>Acerca de Descargador de Blogs</translation>
+    </message>
+    <message>
+        <source>Tool to download blog posts and convert them to Markdown format with images. Supports multiple blog platforms including Blogger.</source>
+        <translation>Herramienta para descargar entradas de blog y convertirlas a formato Markdown con imágenes. Compatible con múltiples plataformas de blog, incluyendo Blogger.</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>Cerrar</translation>
     </message>
 </context>
 </TS>

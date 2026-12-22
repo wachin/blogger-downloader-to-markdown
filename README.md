@@ -58,6 +58,16 @@ Tool to download blog posts to Markdown format with images.
 ./descargar_blog.sh 'https://facilitarelsoftwarelibre.blogspot.com/2023/11/como-configurar-la-cartera-kwallet-de-KDE.html'
 ```
 
+**Download an entire Blogger blog (all posts):**
+
+```bash
+./venv/bin/python3 blog_downloader.py --whole-blog 'https://washingtonindacochea.blogspot.com/'
+```
+
+Optional flags: `--add-date`, `--date-format YYYY-MM-DD`, `--max-posts N`.
+Posts are saved under `conversions/<blog-name>/<post-folder>/`.
+In the GUI, check **"Download entire blog (all posts)"** and enter the blog URL.
+
 ---
 
 ## Requirements

@@ -18,6 +18,16 @@ Esto creará una carpeta con el nombre del título de la entrada.
 
 Crea una carpeta llamada `mi-entrada/` con el contenido.
 
+### 3. Descargar un blog completo (todas las entradas)
+
+```bash
+source venv/bin/activate
+python3 blog_downloader.py --whole-blog 'https://washingtonindacochea.blogspot.com/'
+```
+
+Opciones: `--add-date`, `--date-format YYYY-MM-DD`, `--max-posts N`.
+Cada entrada se guarda en `conversions/<nombre-del-blog>/<carpeta-de-entrada>/` con su `README.md` e `images/`.
+
 ## Descargar Múltiples Entradas
 
 ### Script para descargar varias entradas a la vez

@@ -21,134 +21,206 @@ from PyQt5.QtCore import QThread, pyqtSignal, QTranslator, QLocale, Qt, QUrl
 from PyQt5.QtGui import QIcon, QFont, QPixmap
 from PyQt5.QtSvg import QSvgWidget
 
+from blog_downloader import fetch_blog_entries, get_blog_name
+
 class DownloadThread(QThread):
     """Thread for downloading blog posts without blocking the UI"""
     progress = pyqtSignal(str)
     finished = pyqtSignal(bool, str)
     
-    def __init__(self, url, output_folder, add_date_prefix=False, date_format='YYYYMMDD'):
+    def __init__(self, url, output_folder, add_date_prefix=False, date_format='YYYYMMDD',
+                 auto_folder=True, whole_blog=False):
         super().__init__()
         self.url = url
         self.output_folder = output_folder
         self.add_date_prefix = add_date_prefix
         self.date_format = date_format
+        self.auto_folder = auto_folder
+        self.whole_blog = whole_blog
     
     def run(self):
         """Execute the download in a separate thread"""
         try:
-            self.progress.emit(self.tr("Downloading blog post..."))
-            
-            # Download the page
-            response = requests.get(self.url, timeout=15)
-            response.raise_for_status()
-            soup = BeautifulSoup(response.content, 'html.parser')
-            
-            # Extract title
-            title_tag = soup.find('h3', class_='post-title')
-            if not title_tag:
-                title_tag = soup.find('h1', class_='post-title')
-            if not title_tag:
-                title_tag = soup.find('title')
-            
-            title = title_tag.get_text().strip() if title_tag else "Untitled"
-            self.progress.emit(f"{self.tr('Title')}: {title}")
-            
-            # Extract publication date if enabled
-            post_date = None
-            if self.add_date_prefix:
-                self.progress.emit(self.tr("Extracting publication date..."))
-                post_date = extract_publication_date(soup, self.url)
-                if post_date:
-                    self.progress.emit(f"  ✓ {self.tr('Date found')}: {post_date.strftime('%Y-%m-%d')}")
-                else:
-                    self.progress.emit(f"  ⚠ {self.tr('Date not found, using current date')}")
-                    post_date = datetime.now()
-            
-            # Determine output folder
-            if self.output_folder and not self.add_date_prefix:
-                # User specified folder
-                final_folder = self.output_folder
-            else:
-                # Generate slug from title
-                slug = generate_slug(title)
-                
-                # Use date prefix if enabled
-                if self.add_date_prefix and post_date:
-                    final_folder = format_date_folder_name(post_date, slug, self.date_format)
-                else:
-                    final_folder = slug
-                
-                # If user specified a base path, prepend it
-                if self.output_folder:
-                    final_folder = os.path.join(self.output_folder, final_folder)
-            
-            # Create output folder
-            if not os.path.exists(final_folder):
-                os.makedirs(final_folder)
-            
-            images_folder = os.path.join(final_folder, "images")
-            if not os.path.exists(images_folder):
-                os.makedirs(images_folder)
-            
-            # Extract post content
-            post_body = soup.find('div', class_='post-body')
-            if not post_body:
-                post_body = soup.find('article')
-            if not post_body:
-                post_body = soup.find('div', class_='entry-content')
-            
-            if not post_body:
-                self.finished.emit(False, self.tr("Could not find post content"))
+            if self.whole_blog:
+                self.run_whole_blog()
                 return
-            
-            # Download images
-            images = post_body.find_all('img')
-            self.progress.emit(f"\n{self.tr('Found')} {len(images)} {self.tr('images')}")
-            
-            for idx, img in enumerate(images, 1):
-                img_url = img.get('src')
-                if not img_url:
-                    continue
-                
-                img_url = urljoin(self.url, img_url)
-                local_filename = self.download_image(img_url, images_folder, idx)
-                
-                if local_filename:
-                    img['src'] = f"images/{local_filename}"
-                    self.progress.emit(f"  ✓ {self.tr('Downloaded')}: {local_filename}")
-            
-            # Convert to Markdown
-            self.progress.emit(f"\n{self.tr('Converting to Markdown...')}")
-            h = html2text.HTML2Text()
-            h.ignore_links = False
-            h.ignore_images = False
-            h.ignore_emphasis = False
-            h.body_width = 0
-            h.unicode_snob = True
-            h.escape_snob = True
-            
-            markdown_content = h.handle(str(post_body))
-            
-            # Build final document
-            final_markdown = f"# {title}\n\n"
-            final_markdown += f"**{self.tr('Source')}:** {self.url}\n\n"
-            final_markdown += "---\n\n"
-            final_markdown += markdown_content
-            
-            # Save Markdown file
-            markdown_filename = os.path.join(final_folder, "README.md")
-            with open(markdown_filename, 'w', encoding='utf-8') as f:
-                f.write(final_markdown)
-            
-            self.progress.emit(f"\n✅ {self.tr('Download completed!')}")
-            self.progress.emit(f"📁 {self.tr('Files saved in')}: {final_folder}/")
-            
-            self.finished.emit(True, self.tr("Download completed successfully!"))
-            
+
+            success, message = self.download_post(
+                self.url, self.output_folder, self.add_date_prefix,
+                self.date_format, auto_folder=self.auto_folder
+            )
+            self.finished.emit(success, message)
         except requests.RequestException as e:
             self.finished.emit(False, f"{self.tr('Error downloading page')}: {str(e)}")
         except Exception as e:
             self.finished.emit(False, f"{self.tr('Unexpected error')}: {str(e)}")
+
+    def run_whole_blog(self):
+        """Download all posts of a Blogger blog"""
+        try:
+            self.progress.emit(self.tr("Fetching blog post list..."))
+            entries = fetch_blog_entries(self.url)
+        except Exception as e:
+            self.finished.emit(False, f"{self.tr('Error fetching blog feed')}: {str(e)}")
+            return
+
+        if not entries:
+            self.finished.emit(False, self.tr("No posts found in blog"))
+            return
+
+        blog_folder = os.path.join(self.output_folder, get_blog_name(self.url))
+        os.makedirs(blog_folder, exist_ok=True)
+
+        self.progress.emit(f"{self.tr('Posts found')}: {len(entries)}")
+        self.progress.emit(f"📁 {self.tr('Blog folder')}: {blog_folder}/")
+
+        success_count = 0
+        failed = []
+
+        for i, entry in enumerate(entries, 1):
+            self.progress.emit(f"\n[{i}/{len(entries)}] {entry['title']}")
+            try:
+                ok, _ = self.download_post(
+                    entry['url'], blog_folder, self.add_date_prefix,
+                    self.date_format, auto_folder=True
+                )
+                if ok:
+                    success_count += 1
+                else:
+                    failed.append(entry['url'])
+            except Exception as e:
+                self.progress.emit(f"  ✗ {self.tr('Error')}: {str(e)}")
+                failed.append(entry['url'])
+
+        self.progress.emit(f"\n✅ {self.tr('Blog download completed')}: {success_count}/{len(entries)}")
+        self.progress.emit(f"📁 {self.tr('Files saved in')}: {blog_folder}/")
+        if failed:
+            self.progress.emit(f"⚠ {self.tr('Failed posts')}:\n" + "\n".join(failed))
+
+        if success_count == len(entries):
+            self.finished.emit(True, self.tr("Blog download completed successfully!"))
+        elif success_count > 0:
+            self.finished.emit(True, self.tr("Blog downloaded with some errors"))
+        else:
+            self.finished.emit(False, self.tr("Download failed"))
+
+    def download_post(self, url, output_folder, add_date_prefix, date_format, auto_folder=True):
+        """Download a single post and return (success, message)"""
+        self.progress.emit(self.tr("Downloading blog post..."))
+
+        # Download the page
+        response = requests.get(url, timeout=15)
+        response.raise_for_status()
+        soup = BeautifulSoup(response.content, 'html.parser')
+
+        # Extract title
+        title_tag = soup.find('h3', class_='post-title')
+        if not title_tag:
+            title_tag = soup.find('h1', class_='post-title')
+        if not title_tag:
+            title_tag = soup.find('title')
+
+        title = title_tag.get_text().strip() if title_tag else "Untitled"
+        self.progress.emit(f"{self.tr('Title')}: {title}")
+
+        # Extract publication date if enabled
+        post_date = None
+        if add_date_prefix:
+            self.progress.emit(self.tr("Extracting publication date..."))
+            post_date = extract_publication_date(soup, url)
+            if post_date:
+                self.progress.emit(f"  ✓ {self.tr('Date found')}: {post_date.strftime('%Y-%m-%d')}")
+            else:
+                self.progress.emit(f"  ⚠ {self.tr('Date not found, using current date')}")
+                post_date = datetime.now()
+
+        # Determine output folder
+        if not auto_folder and output_folder:
+            # User specified exact folder
+            final_folder = output_folder
+        else:
+            # Generate slug from title
+            slug = generate_slug(title)
+
+            # Use date prefix if enabled
+            if add_date_prefix and post_date:
+                final_folder = format_date_folder_name(post_date, slug, date_format)
+            else:
+                final_folder = slug
+
+            # If user specified a base path, prepend it
+            if output_folder:
+                final_folder = os.path.join(output_folder, final_folder)
+
+        # Create output folder
+        if not os.path.exists(final_folder):
+            os.makedirs(final_folder)
+
+        images_folder = os.path.join(final_folder, "images")
+        if not os.path.exists(images_folder):
+            os.makedirs(images_folder)
+
+        # Extract post content
+        post_body = soup.find('div', class_='post-body')
+        if not post_body:
+            post_body = soup.find('article')
+        if not post_body:
+            post_body = soup.find('div', class_='entry-content')
+
+        if not post_body:
+            return False, self.tr("Could not find post content")
+
+        # Download images
+        images = post_body.find_all('img')
+        self.progress.emit(f"\n{self.tr('Found')} {len(images)} {self.tr('images')}")
+
+        for idx, img in enumerate(images, 1):
+            img_url = img.get('src')
+            if not img_url:
+                continue
+
+            img_url = urljoin(url, img_url)
+            local_filename = self.download_image(img_url, images_folder, idx)
+
+            if local_filename:
+                img['src'] = f"images/{local_filename}"
+                self.progress.emit(f"  ✓ {self.tr('Downloaded')}: {local_filename}")
+
+        # Convert to Markdown
+        self.progress.emit(f"\n{self.tr('Converting to Markdown...')}")
+        h = html2text.HTML2Text()
+        h.ignore_links = False
+        h.ignore_images = False
+        h.ignore_emphasis = False
+        h.body_width = 0
+        h.unicode_snob = True
+        h.escape_snob = False
+
+        markdown_content = h.handle(str(post_body))
+
+        # Post-process: unwrap linked images (including emphasis/whitespace)
+        # [![alt](local)](url) / [_![alt](local)_](url)_ -> ![alt](local)
+        markdown_content = re.sub(
+            r'\[([_*\s]*)(!\[[^\]]*\]\([^)]+\))([_*\s]*)\]\([^)]+\)[_*]?',
+            lambda m: m.group(2),
+            markdown_content
+        )
+
+        # Build final document
+        final_markdown = f"# {title}\n\n"
+        final_markdown += f"**{self.tr('Source')}:** {url}\n\n"
+        final_markdown += "---\n\n"
+        final_markdown += markdown_content
+
+        # Save Markdown file
+        markdown_filename = os.path.join(final_folder, "README.md")
+        with open(markdown_filename, 'w', encoding='utf-8') as f:
+            f.write(final_markdown)
+
+        self.progress.emit(f"\n✅ {self.tr('Download completed!')}")
+        self.progress.emit(f"📁 {self.tr('Files saved in')}: {final_folder}/")
+
+        return True, self.tr("Download completed successfully!")
     
     def download_image(self, img_url, images_folder, index):
         """Download a single image"""
@@ -419,6 +491,11 @@ class BlogDownloaderGUI(QMainWindow):
         self.auto_folder_checkbox = QCheckBox(self.tr("Auto-create folder from post title"))
         self.auto_folder_checkbox.setChecked(True)
         input_layout.addWidget(self.auto_folder_checkbox)
+
+        # Download entire blog option
+        self.whole_blog_checkbox = QCheckBox(self.tr("Download entire blog (all posts)"))
+        self.whole_blog_checkbox.setChecked(False)
+        input_layout.addWidget(self.whole_blog_checkbox)
         
         # Date prefix options
         date_group = QGroupBox(self.tr("Date-based Folder Naming"))
@@ -522,11 +599,13 @@ class BlogDownloaderGUI(QMainWindow):
         """Start the download process"""
         url = self.url_input.text().strip()
         
+        whole_blog = self.whole_blog_checkbox.isChecked()
+
         if not url:
             QMessageBox.warning(
                 self,
                 self.tr("Missing URL"),
-                self.tr("Please enter a blog post URL")
+                self.tr("Please enter a blog URL") if whole_blog else self.tr("Please enter a blog post URL")
             )
             return
         
@@ -568,9 +647,11 @@ class BlogDownloaderGUI(QMainWindow):
         # Start download thread
         self.download_thread = DownloadThread(
             url, 
-            base_path if output_folder is None else output_folder,
+            base_path,
             add_date_prefix=add_date_prefix,
-            date_format=date_format
+            date_format=date_format,
+            auto_folder=self.auto_folder_checkbox.isChecked(),
+            whole_blog=whole_blog
         )
         self.download_thread.progress.connect(self.update_log)
         self.download_thread.finished.connect(self.download_finished)

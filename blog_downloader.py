@@ -207,7 +207,145 @@ def download_image(img_url, images_folder, index):
         print(f"  ✗ Error descargando imagen {img_url}: {str(e)}")
         return None
 
-def download_blog_post(url, output_folder=None, add_date_prefix=False, date_format='YYYYMMDD'):
+def normalize_blog_url(blog_url):
+    """Normaliza la URL de un blog (agrega esquema y quita barra final)"""
+    url = blog_url.strip()
+    if not url.startswith(('http://', 'https://')):
+        url = 'https://' + url
+    return url.rstrip('/')
+
+
+def get_blog_name(blog_url):
+    """Obtiene un nombre de carpeta válido a partir de la URL del blog"""
+    host = urlparse(normalize_blog_url(blog_url)).netloc.lower()
+    if host.startswith('www.'):
+        host = host[4:]
+    for suffix in ('.blogspot.com', '.blogspot.com.es', '.blogspot.es'):
+        if host.endswith(suffix):
+            host = host[:-len(suffix)]
+            break
+    return generate_slug(host) or 'blog'
+
+
+def fetch_blog_entries(blog_url, max_posts=None):
+    """
+    Obtiene la lista de entradas de un blog de Blogger mediante su feed JSON
+    
+    Args:
+        blog_url: URL del blog (ej: https://mi-blog.blogspot.com/)
+        max_posts: Número máximo de entradas a obtener (opcional)
+    
+    Returns:
+        Lista de diccionarios con 'title', 'url' y 'published'
+    """
+    base = normalize_blog_url(blog_url)
+    if '/feeds/posts/default' in base:
+        feed_url = base
+    else:
+        feed_url = f"{base}/feeds/posts/default"
+
+    if 'alt=json' not in feed_url:
+        sep = '&' if '?' in feed_url else '?'
+        feed_url += f"{sep}alt=json"
+    if 'max-results=' not in feed_url:
+        feed_url += '&max-results=150'
+
+    entries = []
+    seen_urls = set()
+    session = requests.Session()
+
+    while feed_url:
+        response = session.get(feed_url, timeout=30)
+        response.raise_for_status()
+        feed = response.json().get('feed', {})
+
+        for entry in feed.get('entry', []):
+            post_url = None
+            for link in entry.get('link', []):
+                if link.get('rel') == 'alternate':
+                    post_url = link.get('href')
+                    break
+            if not post_url or post_url in seen_urls:
+                continue
+            seen_urls.add(post_url)
+            entries.append({
+                'title': entry.get('title', {}).get('$t', 'Sin título'),
+                'url': post_url,
+                'published': entry.get('published', {}).get('$t'),
+            })
+            if max_posts and len(entries) >= max_posts:
+                return entries
+
+        next_url = None
+        for link in feed.get('link', []):
+            if link.get('rel') == 'next':
+                next_url = link.get('href')
+                break
+        if next_url and 'alt=json' not in next_url:
+            next_url += ('&' if '?' in next_url else '?') + 'alt=json'
+        feed_url = next_url
+
+    return entries
+
+
+def download_blog(blog_url, output_dir="conversions", add_date_prefix=False,
+                  date_format='YYYYMMDD', max_posts=None):
+    """
+    Descarga todas las entradas de un blog de Blogger a Markdown
+    
+    Args:
+        blog_url: URL del blog
+        output_dir: Carpeta base donde se creará la carpeta del blog
+        add_date_prefix: Si es True, agrega prefijo de fecha a cada entrada
+        date_format: Formato de fecha ('YYYYMMDD', 'YYYY-MM-DD')
+        max_posts: Número máximo de entradas a descargar (opcional)
+    """
+    print(f"\n🌐 Obteniendo lista de entradas de: {blog_url}")
+
+    try:
+        entries = fetch_blog_entries(blog_url, max_posts)
+    except Exception as e:
+        print(f"❌ Error al obtener el feed del blog: {str(e)}")
+        return False
+
+    if not entries:
+        print("❌ No se encontraron entradas en el blog")
+        return False
+
+    blog_folder = os.path.join(output_dir, get_blog_name(blog_url))
+    os.makedirs(blog_folder, exist_ok=True)
+
+    print(f"📚 {len(entries)} entradas encontradas")
+    print(f"📁 Carpeta del blog: {blog_folder}/")
+
+    success_count = 0
+    failed = []
+
+    for i, entry in enumerate(entries, 1):
+        print(f"\n[{i}/{len(entries)}] {entry['title']}")
+        ok = download_blog_post(
+            entry['url'],
+            output_folder=None,
+            add_date_prefix=add_date_prefix,
+            date_format=date_format,
+            base_dir=blog_folder
+        )
+        if ok:
+            success_count += 1
+        else:
+            failed.append(entry['url'])
+
+    print(f"\n✅ Blog descargado: {success_count}/{len(entries)} entradas")
+    print(f"📁 Guardado en: {blog_folder}/")
+    if failed:
+        print("⚠ Entradas fallidas:")
+        for url in failed:
+            print(f"   - {url}")
+
+    return success_count > 0
+
+
+def download_blog_post(url, output_folder=None, add_date_prefix=False, date_format='YYYYMMDD', base_dir="conversions"):
     """
     Descarga una entrada de blog y la convierte a Markdown
     
@@ -216,6 +354,7 @@ def download_blog_post(url, output_folder=None, add_date_prefix=False, date_form
         output_folder: Carpeta donde guardar los archivos (opcional)
         add_date_prefix: Si es True, agrega prefijo de fecha al nombre de la carpeta
         date_format: Formato de fecha ('YYYYMMDD', 'YYYY-MM-DD')
+        base_dir: Carpeta base para salidas relativas (default: conversions)
     """
     print(f"\n📥 Descargando entrada desde: {url}")
     
@@ -252,10 +391,12 @@ def download_blog_post(url, output_folder=None, add_date_prefix=False, date_form
             else:
                 folder_name = slug
 
-            output_folder = os.path.join("conversions", folder_name)
+            output_folder = os.path.join(base_dir, folder_name)
         else:
-            # Si se especifica una carpeta explícita, también anclarla a conversions/
-            output_folder = os.path.join("conversions", os.path.basename(output_folder))
+            # Si se especifica una carpeta explícita, mantener rutas absolutas
+            # o anclarlas a base_dir si son relativas
+            if not os.path.isabs(output_folder):
+                output_folder = os.path.join(base_dir, output_folder)
 
         if not os.path.exists(output_folder):
             os.makedirs(output_folder, exist_ok=True)
@@ -312,9 +453,9 @@ def download_blog_post(url, output_folder=None, add_date_prefix=False, date_form
         # Post-procesado: convertir imágenes enlazadas [![alt](local)](url) → ![local](url)
         # y asegurar que la ruta local de la imagen se mantenga
         def _fix_image_links(text):
-            pattern = r'\[!\[([^\]]*)\]\(([^)]+)\)\]\([^)]+\)'
+            pattern = r'\[([_*\s]*)(!\[[^\]]*\]\([^)]+\))([_*\s]*)\]\([^)]+\)[_*]?'
             def _repl(m):
-                return f"![{m.group(1)}]({m.group(2)})"
+                return m.group(2)
             return re.sub(pattern, _repl, text)
         markdown_content = _fix_image_links(markdown_content)
 
@@ -358,24 +499,42 @@ Ejemplos:
   python3 blog_downloader.py 'https://tu-blog.com/entrada' --add-date
   python3 blog_downloader.py 'https://tu-blog.com/entrada' --add-date --date-format YYYY-MM-DD
   python3 blog_downloader.py 'https://tu-blog.com/entrada' 'mi-carpeta'
+  python3 blog_downloader.py --whole-blog 'https://tu-blog.blogspot.com/'
+  python3 blog_downloader.py --whole-blog 'https://tu-blog.blogspot.com/' --add-date --max-posts 10
         '''
     )
     
-    parser.add_argument('url', help='URL de la entrada del blog')
+    parser.add_argument('url', help='URL de la entrada del blog o del blog completo (con --whole-blog)')
     parser.add_argument('output_folder', nargs='?', help='Carpeta de salida (opcional)')
     parser.add_argument('--add-date', action='store_true', 
                         help='Agrega prefijo de fecha al nombre de la carpeta (formato: YYYYMMDD-titulo)')
     parser.add_argument('--date-format', choices=['YYYYMMDD', 'YYYY-MM-DD'], default='YYYYMMDD',
                         help='Formato de fecha para el prefijo (default: YYYYMMDD)')
+    parser.add_argument('--whole-blog', action='store_true',
+                        help='Descarga todas las entradas del blog indicado en la URL')
+    parser.add_argument('--max-posts', type=int,
+                        help='Número máximo de entradas a descargar (solo con --whole-blog)')
     
     args = parser.parse_args()
     
-    success = download_blog_post(
-        args.url, 
-        args.output_folder,
-        add_date_prefix=args.add_date,
-        date_format=args.date_format
-    )
+    if args.whole_blog:
+        output_dir = "conversions"
+        if args.output_folder:
+            output_dir = args.output_folder if os.path.isabs(args.output_folder) else os.path.join("conversions", args.output_folder)
+        success = download_blog(
+            args.url,
+            output_dir=output_dir,
+            add_date_prefix=args.add_date,
+            date_format=args.date_format,
+            max_posts=args.max_posts
+        )
+    else:
+        success = download_blog_post(
+            args.url, 
+            args.output_folder,
+            add_date_prefix=args.add_date,
+            date_format=args.date_format
+        )
     sys.exit(0 if success else 1)
 
 if __name__ == "__main__":
