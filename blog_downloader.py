@@ -8,7 +8,7 @@ import requests
 from bs4 import BeautifulSoup
 import os
 import re
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, parse_qs
 import html2text
 import sys
 from datetime import datetime
@@ -345,56 +345,360 @@ def download_blog(blog_url, output_dir="conversions", add_date_prefix=False,
     return success_count > 0
 
 
+def get_embed_link(src):
+    """Devuelve (texto, url) para un iframe embebido (YouTube, Google Docs, etc.)"""
+    m = re.search(r'youtube\.com/embed/([A-Za-z0-9_-]{11})', src)
+    if not m:
+        m = re.search(r'youtu\.be/([A-Za-z0-9_-]{11})', src)
+    if m:
+        yid = m.group(1)
+        qs = parse_qs(urlparse(src).query)
+        url = f'https://www.youtube.com/watch?v={yid}'
+        if qs.get('t'):
+            url += f"&t={qs['t'][0]}"
+        elif qs.get('start'):
+            url += f"&t={qs['start'][0]}"
+        return 'Ver video en YouTube', url
+    if 'docs.google.com' in src:
+        return 'Ver documento en Google Docs', src
+    return 'Ver contenido embebido', src
+
+
+def replace_iframes_with_links(soup, post_body):
+    """
+    Reemplaza los iframes del contenido por enlaces Markdown.
+    html2text descarta los iframes, perdiendo videos de YouTube o documentos
+    embebidos; convertirlos a <a> permite conservarlos como enlace.
+    """
+    if post_body is None:
+        return
+    for iframe in post_body.find_all('iframe'):
+        src = iframe.get('src') or iframe.get('data-src')
+        if not src:
+            continue
+        label, url = get_embed_link(src)
+        wrapper = soup.new_tag('div')
+        link = soup.new_tag('a', href=url)
+        link.string = label
+        wrapper.append(link)
+        iframe.replace_with(wrapper)
+
+
+_INLINE_CODE_RE = re.compile(r'(`+)(.+?)\1')
+
+
+def _mask_inline_code(line):
+    """Reemplaza los tramos de código inline por marcadores para no alterarlos"""
+    tokens = []
+
+    def repl(match):
+        tokens.append(match.group(0))
+        return f'\x00{len(tokens) - 1}\x00'
+
+    return _INLINE_CODE_RE.sub(repl, line), tokens
+
+
+def _unmask_inline_code(line, tokens):
+    return re.sub(r'\x00(\d+)\x00', lambda m: tokens[int(m.group(1))], line)
+
+
+_LIST_ITEM_RE = re.compile(r'^(\s*)([*+-]|\d+\.)\s+')
+
+
+def _is_indented_code(line):
+    return bool(re.match(r'^(?: {4}|\t)', line)) and not _LIST_ITEM_RE.match(line)
+
+
 def fix_markdown_formatting(text):
     """
     Corrige artefactos comunes de html2text en el Markdown generado:
     - Desenvuelve imágenes enlazadas: [![alt](local)](url) -> ![alt](local)
     - Quita el guion escapado al inicio de listas: "* \\- item" -> "* - item"
     - Elimina líneas vacías entre viñetas consecutivas de la misma lista
+    - Elimina caracteres invisibles (conserva ZWJ de emojis)
+    - Quita escapes innecesarios (\\., \\_, \\+, \\(, \\[, \\], \\-)
+    - Limpia énfasis pegado a imágenes, espacios antes de puntuación,
+      líneas de énfasis sueltas, encabezados vacíos y enlaces huérfanos
+    - Repara marcadores ** partidos o desbalanceados
+    Respetando bloques de código (``` / ~~~) y código indentado.
     """
     image_pattern = re.compile(r'\[([_*\s]*)(!\[[^\]]*\]\([^)]+\))([_*\s]*)\]\([^)]+\)[_*]?')
-    list_item_re = re.compile(r'^(\s*)([*+-]|\d+\.)\s+')
+    list_item_re = _LIST_ITEM_RE
+    unescape_re = re.compile(r'\\([._+()\[\]-])')
+    image_emph_re = re.compile(r'[*_]+(!\[[^\]]*\]\([^)]+\))[*_]*')
+    punct_re = re.compile(r'(\*\*|__|\*|_)[ \t]+([,.;:!?])')
+    empty_link_re = re.compile(r'(?<!!)\[\]\([^)]*\)')
+    invisible_re = re.compile(r'[\u200b\u200e\u200f\u202a-\u202e\ufeff]')
+
+    def transform_inline(line):
+        masked, tokens = _mask_inline_code(line)
+        masked = image_pattern.sub(lambda m: m.group(2), masked)
+        masked = empty_link_re.sub('', masked)
+        masked = unescape_re.sub(r'\1', masked)
+        masked = image_emph_re.sub(r'\1', masked)
+        masked = punct_re.sub(r'\1\2', masked)
+        masked = re.sub(r'^(#{1,6})[ \t]{2,}', r'\1 ', masked)
+        return _unmask_inline_code(masked, tokens)
+
+    def starts_bold_content(line):
+        s = re.sub(r'^\s*(?:#{1,6}\s+|[*+-]\s+|\d+\.\s+)?', '', line)
+        return s.startswith('**')
+
+    def strip_leading_bold(line):
+        m = re.match(r'^(\s*(?:#{1,6}\s+|[*+-]\s+|\d+\.\s+)?)\*\*[ ]?(.*)$', line)
+        return m.group(1) + m.group(2) if m else line
 
     def marker_kind(match):
         return 'ordered' if match.group(2).endswith('.') else 'bullet'
 
-    # Primera pasada: imágenes y guiones escapados (respetando bloques de código)
+    def remove_last_bold(line):
+        masked, tokens = _mask_inline_code(line)
+        occ = list(re.finditer(r'\*\*', masked))
+        if not occ:
+            return line
+        m = occ[-1]
+        masked = masked[:m.start()] + masked[m.end():]
+        return _unmask_inline_code(masked, tokens)
+
+    def append_marker(line, marker):
+        m_end = re.search(r'([ \t]*)$', line)
+        return line[:m_end.start()] + marker + m_end.group(1)
+
+    def marker_count(masked, marker):
+        cleaned = re.sub(r'!\[[^\]]*\]\([^)]*\)', '', masked)
+        cleaned = re.sub(r'\]\([^)]*\)', '', cleaned)
+        if marker == '__':
+            return cleaned.count('__')
+        return len(re.findall(r'(?<!_)_(?!_)', cleaned))
+
+    # Primera pasada: limpieza por línea (respetando bloques de código)
     processed = []
-    in_code = False
+    in_fence = False
     for line in text.splitlines():
         stripped = line.lstrip()
         if stripped.startswith('```') or stripped.startswith('~~~'):
-            in_code = not in_code
-            processed.append(line)
+            in_fence = not in_fence
+            processed.append(line.rstrip())
             continue
-        if not in_code:
-            line = image_pattern.sub(lambda m: m.group(2), line)
-            line = re.sub(r'^(\s*(?:[*+-]|\d+\.)\s+)\\-', r'\1-', line)
+        line = invisible_re.sub('', line)
+        if not in_fence and not _is_indented_code(line):
+            line = transform_inline(line)
+        if line.strip() == '':
+            line = ''
         processed.append(line)
 
-    # Segunda pasada: unir listas separadas por líneas vacías
-    result = []
-    in_code = False
+    # Segunda pasada: reparar enlaces partidos o huérfanos
+    repaired = []
     i = 0
     n = len(processed)
     while i < n:
         line = processed[i]
+        # línea que termina en <url>[ y la siguiente empieza con ](url)
+        m = re.match(r'^(.*<[^>\n]+>[*_]*)\[[ \t]*$', line)
+        if m:
+            j = i + 1
+            while j < n and processed[j].strip() == '':
+                j += 1
+            if j < n:
+                m2 = re.match(r'^\]\([^)\n]*\)(.*)$', processed[j])
+                if m2:
+                    repaired.append(m.group(1))
+                    repaired.extend(processed[i + 1:j])
+                    rem = m2.group(1).strip()
+                    if rem:
+                        repaired.append(rem)
+                    i = j + 1
+                    continue
+        # línea que es solo '[' y la siguiente es 'url](url)'
+        if re.match(r'^\s*\[\s*$', line):
+            j = i + 1
+            while j < n and processed[j].strip() == '':
+                j += 1
+            if j < n:
+                m2 = re.match(r'^\s*(https?://[^\s\]]+)\]\([^)\n]+\)\s*$', processed[j])
+                if m2:
+                    repaired.append('<' + m2.group(1) + '>')
+                    i = j + 1
+                    continue
+        # línea que es solo '](url)'
+        if re.match(r'^\s*\]\([^)]*\)\s*$', line):
+            i += 1
+            continue
+        repaired.append(line)
+        i += 1
+
+    # Marcar líneas de código (cercas e indentadas) tras los arreglos
+    is_code = []
+    in_fence = False
+    for line in repaired:
+        s = line.lstrip()
+        if s.startswith('```') or s.startswith('~~~'):
+            in_fence = not in_fence
+            is_code.append(True)
+            continue
+        is_code.append(in_fence or _is_indented_code(line))
+
+    # Tercera pasada: reparar negritas partidas/desbalanceadas
+    lines = list(repaired)
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if is_code[i]:
+            i += 1
+            continue
+        masked, _ = _mask_inline_code(line)
+        st = masked.strip()
+
+        # línea que solo contiene un marcador de énfasis
+        if re.match(r'^\*{2,}$', st) or re.match(r'^[*_]{2,}$', st) or re.match(r'^_{1,2}$', st):
+            if '*' in st and '_' in st:
+                lines[i] = ''
+                i += 1
+                continue
+            if st.startswith('_') and '*' not in st:
+                # cursiva suelta: emparejar solo con la línea de texto anterior si quedó abierta
+                marker = st
+                prev_idx = None
+                for k in range(i - 1, -1, -1):
+                    if lines[k].strip() != '':
+                        prev_idx = k
+                        break
+                if prev_idx is not None and not is_code[prev_idx]:
+                    pm, _ = _mask_inline_code(lines[prev_idx])
+                    if marker_count(pm, marker) % 2 == 1:
+                        lines[prev_idx] = append_marker(lines[prev_idx], marker)
+                lines[i] = ''
+                i += 1
+                continue
+            if '*' not in st:
+                # marcador mixto raro (p. ej. '**_'): descartar
+                lines[i] = ''
+                i += 1
+                continue
+            marker = '**'
+            prev_idx = None
+            for k in range(i - 1, -1, -1):
+                if lines[k].strip() != '':
+                    prev_idx = k
+                    break
+            if prev_idx is not None and not is_code[prev_idx]:
+                pm, _ = _mask_inline_code(lines[prev_idx])
+                if pm.count('**') % 2 == 1:
+                    pl = lines[prev_idx]
+                    if starts_bold_content(pm):
+                        lines[prev_idx] = append_marker(pl, marker)
+                    else:
+                        lines[prev_idx] = remove_last_bold(pl)
+                    lines[i] = ''
+                    i += 1
+                    continue
+            nxt_idx = None
+            for k in range(i + 1, len(lines)):
+                if lines[k].strip() != '':
+                    nxt_idx = k
+                    break
+            if nxt_idx is not None and not is_code[nxt_idx]:
+                nm, _ = _mask_inline_code(lines[nxt_idx])
+                if nm.count('**') % 2 == 1 and not starts_bold_content(nm):
+                    nl = lines[nxt_idx]
+                    m_ind = re.match(r'^(\s*)', nl)
+                    lines[nxt_idx] = m_ind.group(1) + marker + nl[len(m_ind.group(1)):]
+                    lines[i] = ''
+                    i += 1
+                    continue
+            lines[i] = ''
+            i += 1
+            continue
+
+        count = masked.count('**')
+        # línea que empieza en negrita y la siguiente empieza con ** desbalanceado
+        if count % 2 == 1 and starts_bold_content(masked):
+            if i + 1 < len(lines) and not is_code[i + 1]:
+                nl = lines[i + 1]
+                nm, _ = _mask_inline_code(nl)
+                if nm.lstrip().startswith('**') and nm.strip() not in ('**', '**  ') and nm.count('**') % 2 == 1:
+                    m_end = re.search(r'([ \t]*)$', line)
+                    lines[i] = line[:m_end.start()] + '**' + m_end.group(1)
+                    lines[i + 1] = strip_leading_bold(nl)
+                    i += 2
+                    continue
+        # ** huérfano en una línea que no abre negrita: quitar el último
+        if count % 2 == 1 and not starts_bold_content(masked):
+            lines[i] = remove_last_bold(line)
+            i += 1
+            continue
+        i += 1
+
+    # Cuarta pasada: artefactos de negritas en línea y encabezados vacíos
+    for idx, line in enumerate(lines):
+        if is_code[idx] or line.strip() == '':
+            continue
+        masked, tokens = _mask_inline_code(line)
+        # **texto****texto** -> **textotexto**
+        masked = re.sub(r'\*\*([^*\n]+)\*\*\*\*([^*\n]+)\*\*', r'**\1\2**', masked)
+        # **2. **Texto -> **2.** Texto
+        masked = re.sub(r'\*\*(\d+\.)[ \t]+\*\*', r'**\1** ', masked)
+        # )****( -> ) (
+        masked = re.sub(r'([)\]}.,;:!?])\*{4,}([(\[{])', r'\1 \2', masked)
+        # runs de 4+ asteriscos restantes -> **
+        masked = re.sub(r'\*{4,}', '**', masked)
+        # línea que abre negrita con ** impar: quitar el marcador sobrante
+        if starts_bold_content(masked):
+            occ = [m.start() for m in re.finditer(r'\*\*', masked)]
+            if len(occ) % 2 == 1 and len(occ) >= 3:
+                if re.search(r'[ \t]\*\*[ \t]*$', masked):
+                    masked = re.sub(r'[ \t]\*\*([ \t]*)$', r'\1', masked)
+                else:
+                    pos = occ[1]
+                    sep = ' '
+                    if not (pos > 0 and pos + 2 < len(masked)
+                            and masked[pos - 1].isalnum() and masked[pos + 2].isalnum()):
+                        sep = ''
+                    masked = masked[:pos] + sep + masked[pos + 2:]
+        # cierre de negrita pegado a '(' -> agregar espacio
+        if '**(' in masked:
+            pieces = []
+            last = 0
+            for m in re.finditer(r'\*\*\(', masked):
+                before = masked[:m.start()].count('**')
+                pieces.append(masked[last:m.start()])
+                pieces.append('** (' if before % 2 == 1 else '**(')
+                last = m.end()
+            pieces.append(masked[last:])
+            masked = ''.join(pieces)
+        line = _unmask_inline_code(masked, tokens)
+        if re.match(r'^#{1,6}\s*[*_]*\s*$', line):
+            line = ''
+        if re.match(r'^\s*(?:\*{2,}|_{1,2})\s*$', line):
+            line = ''
+        lines[idx] = line
+
+    # Quinta pasada: unir listas separadas por líneas vacías y normalizar blancos
+    result = []
+    in_fence = False
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
         stripped = line.lstrip()
         if stripped.startswith('```') or stripped.startswith('~~~'):
-            in_code = not in_code
+            in_fence = not in_fence
             result.append(line)
             i += 1
             continue
-        if not in_code and line.strip() == '':
+        if not in_fence and line.strip() == '':
+            if result and result[-1] == '':
+                i += 1
+                continue
             prev = None
             for p in reversed(result):
                 if p.strip():
                     prev = p
                     break
             j = i + 1
-            while j < n and processed[j].strip() == '':
+            while j < n and lines[j].strip() == '':
                 j += 1
-            nxt = processed[j] if j < n else None
+            nxt = lines[j] if j < n else None
             if prev and nxt:
                 pm = list_item_re.match(prev)
                 nm = list_item_re.match(nxt)
@@ -404,7 +708,12 @@ def fix_markdown_formatting(text):
         result.append(line)
         i += 1
 
-    return '\n'.join(result)
+    while result and result[0] == '':
+        result.pop(0)
+    while result and result[-1] == '':
+        result.pop()
+
+    return ('\n'.join(result) + '\n') if result else ''
 
 
 def download_blog_post(url, output_folder=None, add_date_prefix=False, date_format='YYYYMMDD', base_dir="conversions"):
@@ -501,6 +810,7 @@ def download_blog_post(url, output_folder=None, add_date_prefix=False, date_form
         
         # Convertir a Markdown
         print("\n📝 Convirtiendo a Markdown...")
+        replace_iframes_with_links(soup, post_body)
         h = html2text.HTML2Text()
         h.ignore_links = False
         h.ignore_images = False

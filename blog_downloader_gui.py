@@ -21,7 +21,10 @@ from PyQt5.QtCore import QThread, pyqtSignal, QTranslator, QLocale, Qt, QUrl
 from PyQt5.QtGui import QIcon, QFont, QPixmap
 from PyQt5.QtSvg import QSvgWidget
 
-from blog_downloader import fetch_blog_entries, get_blog_name, fix_markdown_formatting
+from blog_downloader import (
+    fetch_blog_entries, get_blog_name, fix_markdown_formatting,
+    replace_iframes_with_links
+)
 
 class DownloadThread(QThread):
     """Thread for downloading blog posts without blocking the UI"""
@@ -188,6 +191,7 @@ class DownloadThread(QThread):
 
         # Convert to Markdown
         self.progress.emit(f"\n{self.tr('Converting to Markdown...')}")
+        replace_iframes_with_links(soup, post_body)
         h = html2text.HTML2Text()
         h.ignore_links = False
         h.ignore_images = False
