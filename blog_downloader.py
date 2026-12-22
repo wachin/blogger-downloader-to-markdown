@@ -345,6 +345,68 @@ def download_blog(blog_url, output_dir="conversions", add_date_prefix=False,
     return success_count > 0
 
 
+def fix_markdown_formatting(text):
+    """
+    Corrige artefactos comunes de html2text en el Markdown generado:
+    - Desenvuelve imágenes enlazadas: [![alt](local)](url) -> ![alt](local)
+    - Quita el guion escapado al inicio de listas: "* \\- item" -> "* - item"
+    - Elimina líneas vacías entre viñetas consecutivas de la misma lista
+    """
+    image_pattern = re.compile(r'\[([_*\s]*)(!\[[^\]]*\]\([^)]+\))([_*\s]*)\]\([^)]+\)[_*]?')
+    list_item_re = re.compile(r'^(\s*)([*+-]|\d+\.)\s+')
+
+    def marker_kind(match):
+        return 'ordered' if match.group(2).endswith('.') else 'bullet'
+
+    # Primera pasada: imágenes y guiones escapados (respetando bloques de código)
+    processed = []
+    in_code = False
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith('```') or stripped.startswith('~~~'):
+            in_code = not in_code
+            processed.append(line)
+            continue
+        if not in_code:
+            line = image_pattern.sub(lambda m: m.group(2), line)
+            line = re.sub(r'^(\s*(?:[*+-]|\d+\.)\s+)\\-', r'\1-', line)
+        processed.append(line)
+
+    # Segunda pasada: unir listas separadas por líneas vacías
+    result = []
+    in_code = False
+    i = 0
+    n = len(processed)
+    while i < n:
+        line = processed[i]
+        stripped = line.lstrip()
+        if stripped.startswith('```') or stripped.startswith('~~~'):
+            in_code = not in_code
+            result.append(line)
+            i += 1
+            continue
+        if not in_code and line.strip() == '':
+            prev = None
+            for p in reversed(result):
+                if p.strip():
+                    prev = p
+                    break
+            j = i + 1
+            while j < n and processed[j].strip() == '':
+                j += 1
+            nxt = processed[j] if j < n else None
+            if prev and nxt:
+                pm = list_item_re.match(prev)
+                nm = list_item_re.match(nxt)
+                if pm and nm and marker_kind(pm) == marker_kind(nm):
+                    i += 1
+                    continue
+        result.append(line)
+        i += 1
+
+    return '\n'.join(result)
+
+
 def download_blog_post(url, output_folder=None, add_date_prefix=False, date_format='YYYYMMDD', base_dir="conversions"):
     """
     Descarga una entrada de blog y la convierte a Markdown
@@ -447,17 +509,8 @@ def download_blog_post(url, output_folder=None, add_date_prefix=False, date_form
         h.unicode_snob = True
         h.escape_snob = False  # Evita escapar \(, \) en textos con paréntesis
 
-        # Convertir el contenido
-        markdown_content = h.handle(str(post_body))
-
-        # Post-procesado: convertir imágenes enlazadas [![alt](local)](url) → ![local](url)
-        # y asegurar que la ruta local de la imagen se mantenga
-        def _fix_image_links(text):
-            pattern = r'\[([_*\s]*)(!\[[^\]]*\]\([^)]+\))([_*\s]*)\]\([^)]+\)[_*]?'
-            def _repl(m):
-                return m.group(2)
-            return re.sub(pattern, _repl, text)
-        markdown_content = _fix_image_links(markdown_content)
+        # Convertir el contenido y limpiar artefactos de html2text
+        markdown_content = fix_markdown_formatting(h.handle(str(post_body)))
 
         # Construir el documento final
         final_markdown = f"# {title}\n\n"

@@ -21,7 +21,7 @@ from PyQt5.QtCore import QThread, pyqtSignal, QTranslator, QLocale, Qt, QUrl
 from PyQt5.QtGui import QIcon, QFont, QPixmap
 from PyQt5.QtSvg import QSvgWidget
 
-from blog_downloader import fetch_blog_entries, get_blog_name
+from blog_downloader import fetch_blog_entries, get_blog_name, fix_markdown_formatting
 
 class DownloadThread(QThread):
     """Thread for downloading blog posts without blocking the UI"""
@@ -198,13 +198,8 @@ class DownloadThread(QThread):
 
         markdown_content = h.handle(str(post_body))
 
-        # Post-process: unwrap linked images (including emphasis/whitespace)
-        # [![alt](local)](url) / [_![alt](local)_](url)_ -> ![alt](local)
-        markdown_content = re.sub(
-            r'\[([_*\s]*)(!\[[^\]]*\]\([^)]+\))([_*\s]*)\]\([^)]+\)[_*]?',
-            lambda m: m.group(2),
-            markdown_content
-        )
+        # Post-process markdown artifacts (linked images, escaped hyphens, tight lists)
+        markdown_content = fix_markdown_formatting(markdown_content)
 
         # Build final document
         final_markdown = f"# {title}\n\n"
