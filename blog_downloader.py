@@ -857,7 +857,8 @@ def download_blog_post(url, output_folder=None, add_date_prefix=False, date_form
                 # Actualizar el src en el HTML
                 img['src'] = f"images/{local_filename}"
         # Asegurar que la carpeta images contenga solo archivos .webp
-        if convert_to_webp:
+        # (solo si Pillow está disponible y se pidió conversión)
+        if convert_to_webp and _PIL_AVAILABLE:
             for _name in os.listdir(images_folder):
                 if not _name.lower().endswith('.webp'):
                     try:

@@ -231,7 +231,8 @@ class DownloadThread(QThread):
                 self.progress.emit(f"  ✓ {self.tr('Downloaded')}: {local_filename}")
 
         # Asegurar que la carpeta images contenga solo archivos .webp
-        if self.convert_to_webp:
+        # (solo si Pillow está disponible y se pidió conversión)
+        if self.convert_to_webp and _PIL_AVAILABLE:
             for _name in os.listdir(images_folder):
                 if not _name.lower().endswith('.webp'):
                     try:
@@ -588,6 +589,10 @@ class BlogDownloaderGUI(QMainWindow):
         # WebP conversion option (enabled by default)
         self.webp_checkbox = QCheckBox(self.tr("Convert images to WebP"))
         self.webp_checkbox.setChecked(True)
+        if not _PIL_AVAILABLE:
+            self.webp_checkbox.setChecked(False)
+            self.webp_checkbox.setEnabled(False)
+            self.webp_checkbox.setToolTip(self.tr("Pillow is required for WebP conversion"))
         input_layout.addWidget(self.webp_checkbox)
         
         # Date prefix options

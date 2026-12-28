@@ -37,6 +37,12 @@ if ! python3 -c "import PyQt5" 2>/dev/null; then
     pip install PyQt5
 fi
 
+# Verificar si Pillow está instalado (necesario para conversión a WebP)
+if ! python3 -c "import PIL" 2>/dev/null; then
+    echo -e "${YELLOW}⚠️  Pillow no está instalado. Instalando...${NC}"
+    pip install Pillow
+fi
+
 # Compilar traducciones si lrelease está disponible
 if command -v lrelease &> /dev/null; then
     echo "🌐 Compilando traducciones..."
