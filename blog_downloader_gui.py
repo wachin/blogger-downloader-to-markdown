@@ -6,7 +6,14 @@ Supports internationalization (English/Spanish)
 
 import sys
 import os
+import threading
 import requests
+from io import BytesIO
+try:
+    from PIL import Image
+    _PIL_AVAILABLE = True
+except Exception:
+    _PIL_AVAILABLE = False
 from bs4 import BeautifulSoup
 import re
 from urllib.parse import urljoin, urlparse
@@ -26,13 +33,18 @@ from blog_downloader import (
     replace_iframes_with_links
 )
 
+class DownloadStopped(Exception):
+    """Raised when the user requests to stop the download"""
+    pass
+
+
 class DownloadThread(QThread):
     """Thread for downloading blog posts without blocking the UI"""
     progress = pyqtSignal(str)
     finished = pyqtSignal(bool, str)
-    
+
     def __init__(self, url, output_folder, add_date_prefix=False, date_format='YYYYMMDD',
-                 auto_folder=True, whole_blog=False):
+                 auto_folder=True, whole_blog=False, convert_to_webp=True):
         super().__init__()
         self.url = url
         self.output_folder = output_folder
@@ -40,7 +52,29 @@ class DownloadThread(QThread):
         self.date_format = date_format
         self.auto_folder = auto_folder
         self.whole_blog = whole_blog
-    
+        self.convert_to_webp = convert_to_webp
+        self._pause_event = threading.Event()
+        self._pause_event.set()
+        self._stop_flag = False
+
+    def pause(self):
+        self._pause_event.clear()
+
+    def resume(self):
+        self._pause_event.set()
+
+    def stop(self):
+        self._stop_flag = True
+        self._pause_event.set()
+
+    def is_paused(self):
+        return not self._pause_event.is_set()
+
+    def _check_control(self):
+        self._pause_event.wait()
+        if self._stop_flag:
+            raise DownloadStopped()
+
     def run(self):
         """Execute the download in a separate thread"""
         try:
@@ -53,6 +87,8 @@ class DownloadThread(QThread):
                 self.date_format, auto_folder=self.auto_folder
             )
             self.finished.emit(success, message)
+        except DownloadStopped:
+            self.finished.emit(False, self.tr("Download stopped by user"))
         except requests.RequestException as e:
             self.finished.emit(False, f"{self.tr('Error downloading page')}: {str(e)}")
         except Exception as e:
@@ -81,6 +117,7 @@ class DownloadThread(QThread):
         failed = []
 
         for i, entry in enumerate(entries, 1):
+            self._check_control()
             self.progress.emit(f"\n[{i}/{len(entries)}] {entry['title']}")
             try:
                 ok, _ = self.download_post(
@@ -91,6 +128,8 @@ class DownloadThread(QThread):
                     success_count += 1
                 else:
                     failed.append(entry['url'])
+            except DownloadStopped:
+                raise
             except Exception as e:
                 self.progress.emit(f"  ✗ {self.tr('Error')}: {str(e)}")
                 failed.append(entry['url'])
@@ -109,6 +148,7 @@ class DownloadThread(QThread):
 
     def download_post(self, url, output_folder, add_date_prefix, date_format, auto_folder=True):
         """Download a single post and return (success, message)"""
+        self._check_control()
         self.progress.emit(self.tr("Downloading blog post..."))
 
         # Download the page
@@ -178,17 +218,19 @@ class DownloadThread(QThread):
         self.progress.emit(f"\n{self.tr('Found')} {len(images)} {self.tr('images')}")
 
         for idx, img in enumerate(images, 1):
+            self._check_control()
             img_url = img.get('src')
             if not img_url:
                 continue
 
             img_url = urljoin(url, img_url)
-            local_filename = self.download_image(img_url, images_folder, idx)
+            local_filename = self.download_image(img_url, images_folder, idx, self.convert_to_webp)
 
             if local_filename:
                 img['src'] = f"images/{local_filename}"
                 self.progress.emit(f"  ✓ {self.tr('Downloaded')}: {local_filename}")
 
+        self._check_control()
         # Convert to Markdown
         self.progress.emit(f"\n{self.tr('Converting to Markdown...')}")
         replace_iframes_with_links(soup, post_body)
@@ -221,16 +263,15 @@ class DownloadThread(QThread):
 
         return True, self.tr("Download completed successfully!")
     
-    def download_image(self, img_url, images_folder, index):
-        """Download a single image"""
+    def download_image(self, img_url, images_folder, index, convert_to_webp=False):
+        """Download a single image, optionally converting to WebP"""
         try:
             response = requests.get(img_url, timeout=10)
             response.raise_for_status()
-            
+
             parsed_url = urlparse(img_url)
             path = parsed_url.path
-            ext = os.path.splitext(path)[1]
-            
+            ext = os.path.splitext(path)[1].lower()
             if not ext:
                 content_type = response.headers.get('content-type', '')
                 if 'jpeg' in content_type or 'jpg' in content_type:
@@ -243,15 +284,28 @@ class DownloadThread(QThread):
                     ext = '.webp'
                 else:
                     ext = '.jpg'
-            
-            filename = f"image_{index:03d}{ext}"
+
+            if convert_to_webp and _PIL_AVAILABLE:
+                try:
+                    im = Image.open(BytesIO(response.content))
+                    filename = f"image_{index:03d}.webp"
+                    filepath = os.path.join(images_folder, filename)
+                    if getattr(im, 'n_frames', 1) > 1:
+                        im.save(filepath, 'WEBP', save_all=True, loop=0, quality=85)
+                    else:
+                        if im.mode in ('P', 'CMYK'):
+                            im = im.convert('RGBA' if im.mode == 'P' else 'RGB')
+                        im.save(filepath, 'WEBP', quality=85)
+                    return filename
+                except Exception:
+                    pass
+
+            filename = f"image_{index:03d}{ext if ext else '.jpg'}"
             filepath = os.path.join(images_folder, filename)
-            
             with open(filepath, 'wb') as f:
                 f.write(response.content)
-            
             return filename
-        
+
         except Exception:
             return None
     
@@ -495,6 +549,11 @@ class BlogDownloaderGUI(QMainWindow):
         self.whole_blog_checkbox = QCheckBox(self.tr("Download entire blog (all posts)"))
         self.whole_blog_checkbox.setChecked(False)
         input_layout.addWidget(self.whole_blog_checkbox)
+
+        # WebP conversion option (enabled by default)
+        self.webp_checkbox = QCheckBox(self.tr("Convert images to WebP"))
+        self.webp_checkbox.setChecked(True)
+        input_layout.addWidget(self.webp_checkbox)
         
         # Date prefix options
         date_group = QGroupBox(self.tr("Date-based Folder Naming"))
@@ -529,7 +588,21 @@ class BlogDownloaderGUI(QMainWindow):
         self.download_button.clicked.connect(self.start_download)
         self.download_button.setMinimumHeight(40)
         buttons_layout.addWidget(self.download_button)
-        
+
+        # Pause button
+        self.pause_button = QPushButton(self.tr("Pause"))
+        self.pause_button.clicked.connect(self.toggle_pause)
+        self.pause_button.setMinimumHeight(40)
+        self.pause_button.setEnabled(False)
+        buttons_layout.addWidget(self.pause_button)
+
+        # Stop button
+        self.stop_button = QPushButton(self.tr("Stop"))
+        self.stop_button.clicked.connect(self.stop_download)
+        self.stop_button.setMinimumHeight(40)
+        self.stop_button.setEnabled(False)
+        buttons_layout.addWidget(self.stop_button)
+
         # About button
         self.about_button = QPushButton(self.tr("About"))
         self.about_button.clicked.connect(self.show_about)
@@ -635,27 +708,52 @@ class BlogDownloaderGUI(QMainWindow):
         # Get date-related options
         add_date_prefix = self.add_date_checkbox.isChecked()
         date_format = self.date_format_combo.currentData()
-        
+        convert_to_webp = self.webp_checkbox.isChecked()
+
         # Clear log
         self.log_text.clear()
-        
-        # Disable download button
+
+        # Disable download button, enable pause/stop
         self.download_button.setEnabled(False)
+        self.pause_button.setEnabled(True)
+        self.stop_button.setEnabled(True)
+        self.pause_button.setText(self.tr("Pause"))
         self.statusBar().showMessage(self.tr("Downloading..."))
-        
+
         # Start download thread
         self.download_thread = DownloadThread(
-            url, 
+            url,
             base_path,
             add_date_prefix=add_date_prefix,
             date_format=date_format,
             auto_folder=self.auto_folder_checkbox.isChecked(),
-            whole_blog=whole_blog
+            whole_blog=whole_blog,
+            convert_to_webp=convert_to_webp
         )
         self.download_thread.progress.connect(self.update_log)
         self.download_thread.finished.connect(self.download_finished)
         self.download_thread.start()
     
+    def toggle_pause(self):
+        """Pause or resume the active download"""
+        if self.download_thread is None:
+            return
+        if self.download_thread.is_paused():
+            self.download_thread.resume()
+            self.pause_button.setText(self.tr("Pause"))
+            self.statusBar().showMessage(self.tr("Downloading..."))
+        else:
+            self.download_thread.pause()
+            self.pause_button.setText(self.tr("Resume"))
+            self.statusBar().showMessage(self.tr("Paused"))
+
+    def stop_download(self):
+        """Request the active download to stop"""
+        if self.download_thread is not None:
+            self.download_thread.stop()
+            self.stop_button.setEnabled(False)
+            self.statusBar().showMessage(self.tr("Stopping..."))
+
     def update_log(self, message):
         """Update the log text area"""
         self.log_text.append(message)
@@ -666,7 +764,11 @@ class BlogDownloaderGUI(QMainWindow):
     def download_finished(self, success, message):
         """Handle download completion"""
         self.download_button.setEnabled(True)
-        
+        self.pause_button.setEnabled(False)
+        self.stop_button.setEnabled(False)
+        self.pause_button.setText(self.tr("Pause"))
+        self.download_thread = None
+
         if success:
             self.statusBar().showMessage(self.tr("Download completed!"))
             QMessageBox.information(

@@ -72,6 +72,30 @@
         <translation>Acerca de</translation>
     </message>
     <message>
+        <source>Convert images to WebP</source>
+        <translation>Convertir imágenes a WebP</translation>
+    </message>
+    <message>
+        <source>Pause</source>
+        <translation>Pausar</translation>
+    </message>
+    <message>
+        <source>Resume</source>
+        <translation>Reanudar</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>Detener</translation>
+    </message>
+    <message>
+        <source>Paused</source>
+        <translation>Pausado</translation>
+    </message>
+    <message>
+        <source>Stopping...</source>
+        <translation>Deteniendo...</translation>
+    </message>
+    <message>
         <source>Progress</source>
         <translation>Progreso</translation>
     </message>
@@ -233,6 +257,10 @@
     <message>
         <source>Blog downloaded with some errors</source>
         <translation>Blog descargado con algunos errores</translation>
+    </message>
+    <message>
+        <source>Download stopped by user</source>
+        <translation>Descarga detenida por el usuario</translation>
     </message>
 </context>
 <context>

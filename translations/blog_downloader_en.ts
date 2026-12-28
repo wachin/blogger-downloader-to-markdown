@@ -72,6 +72,30 @@
         <translation>About</translation>
     </message>
     <message>
+        <source>Convert images to WebP</source>
+        <translation>Convert images to WebP</translation>
+    </message>
+    <message>
+        <source>Pause</source>
+        <translation>Pause</translation>
+    </message>
+    <message>
+        <source>Resume</source>
+        <translation>Resume</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>Stop</translation>
+    </message>
+    <message>
+        <source>Paused</source>
+        <translation>Paused</translation>
+    </message>
+    <message>
+        <source>Stopping...</source>
+        <translation>Stopping...</translation>
+    </message>
+    <message>
         <source>Progress</source>
         <translation>Progress</translation>
     </message>
@@ -233,6 +257,10 @@
     <message>
         <source>Blog downloaded with some errors</source>
         <translation>Blog downloaded with some errors</translation>
+    </message>
+    <message>
+        <source>Download stopped by user</source>
+        <translation>Download stopped by user</translation>
     </message>
 </context>
 <context>

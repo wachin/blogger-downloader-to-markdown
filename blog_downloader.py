@@ -6,6 +6,12 @@ Descarga el contenido y las imágenes, organizándolas en carpetas
 
 import requests
 from bs4 import BeautifulSoup
+from io import BytesIO
+try:
+    from PIL import Image
+    _PIL_AVAILABLE = True
+except Exception:
+    _PIL_AVAILABLE = False
 import os
 import re
 from urllib.parse import urljoin, urlparse, parse_qs
@@ -167,18 +173,20 @@ def format_date_folder_name(date_obj, slug, date_format='YYYYMMDD'):
     
     return f"{date_prefix}-{slug}"
 
-def download_image(img_url, images_folder, index):
-    """Descarga una imagen y retorna el nombre del archivo local"""
+def download_image(img_url, images_folder, index, convert_to_webp=False):
+    """Descarga una imagen y retorna el nombre del archivo local.
+
+    Si convert_to_webp es True, convierte la imagen a formato WebP (o la
+    conserva como WebP si ya lo es) y guarda el archivo con extensión .webp.
+    """
     try:
         response = requests.get(img_url, timeout=10)
         response.raise_for_status()
-        
-        # Obtener extensión del archivo
+
+        # Determinar extensión original
         parsed_url = urlparse(img_url)
         path = parsed_url.path
-        ext = os.path.splitext(path)[1]
-        
-        # Si no hay extensión, intentar obtenerla del Content-Type
+        ext = os.path.splitext(path)[1].lower()
         if not ext:
             content_type = response.headers.get('content-type', '')
             if 'jpeg' in content_type or 'jpg' in content_type:
@@ -190,19 +198,36 @@ def download_image(img_url, images_folder, index):
             elif 'webp' in content_type:
                 ext = '.webp'
             else:
-                ext = '.jpg'  # Por defecto
-        
-        # Crear nombre de archivo
-        filename = f"image_{index:03d}{ext}"
+                ext = '.jpg'
+
+        # Convertir a WebP si se solicita y es posible
+        if convert_to_webp and _PIL_AVAILABLE:
+            try:
+                im = Image.open(BytesIO(response.content))
+                filename = f"image_{index:03d}.webp"
+                filepath = os.path.join(images_folder, filename)
+                # Soporte para imágenes animadas (GIF/WebP animado)
+                if getattr(im, 'n_frames', 1) > 1:
+                    im.save(filepath, 'WEBP', save_all=True, loop=0, quality=85)
+                else:
+                    # Convertir modos no soportados por WebP
+                    if im.mode in ('P', 'CMYK'):
+                        im = im.convert('RGBA' if im.mode == 'P' else 'RGB')
+                    im.save(filepath, 'WEBP', quality=85)
+                print(f"  ✓ Imagen descargada: {filename}")
+                return filename
+            except Exception as conv_err:
+                print(f"  ⚠ No se pudo convertir a WebP ({conv_err}), guardando original")
+
+        # Guardar imagen original
+        filename = f"image_{index:03d}{ext if ext else '.jpg'}"
         filepath = os.path.join(images_folder, filename)
-        
-        # Guardar imagen
         with open(filepath, 'wb') as f:
             f.write(response.content)
-        
+
         print(f"  ✓ Imagen descargada: {filename}")
         return filename
-    
+
     except Exception as e:
         print(f"  ✗ Error descargando imagen {img_url}: {str(e)}")
         return None
@@ -289,7 +314,7 @@ def fetch_blog_entries(blog_url, max_posts=None):
 
 
 def download_blog(blog_url, output_dir="conversions", add_date_prefix=False,
-                  date_format='YYYYMMDD', max_posts=None):
+                  date_format='YYYYMMDD', max_posts=None, convert_to_webp=False):
     """
     Descarga todas las entradas de un blog de Blogger a Markdown
     
@@ -328,7 +353,8 @@ def download_blog(blog_url, output_dir="conversions", add_date_prefix=False,
             output_folder=None,
             add_date_prefix=add_date_prefix,
             date_format=date_format,
-            base_dir=blog_folder
+            base_dir=blog_folder,
+            convert_to_webp=convert_to_webp
         )
         if ok:
             success_count += 1
@@ -716,7 +742,7 @@ def fix_markdown_formatting(text):
     return ('\n'.join(result) + '\n') if result else ''
 
 
-def download_blog_post(url, output_folder=None, add_date_prefix=False, date_format='YYYYMMDD', base_dir="conversions"):
+def download_blog_post(url, output_folder=None, add_date_prefix=False, date_format='YYYYMMDD', base_dir="conversions", convert_to_webp=False):
     """
     Descarga una entrada de blog y la convierte a Markdown
     
@@ -801,7 +827,7 @@ def download_blog_post(url, output_folder=None, add_date_prefix=False, date_form
             img_url = urljoin(url, img_url)
             
             # Descargar imagen
-            local_filename = download_image(img_url, images_folder, idx)
+            local_filename = download_image(img_url, images_folder, idx, convert_to_webp=convert_to_webp)
             
             if local_filename:
                 image_map[img_url] = f"images/{local_filename}"
@@ -877,6 +903,8 @@ Ejemplos:
                         help='Descarga todas las entradas del blog indicado en la URL')
     parser.add_argument('--max-posts', type=int,
                         help='Número máximo de entradas a descargar (solo con --whole-blog)')
+    parser.add_argument('--no-webp', action='store_true',
+                        help='Desactiva la conversión de imágenes a WebP (por defecto se convierten)')
     
     args = parser.parse_args()
     
@@ -889,14 +917,16 @@ Ejemplos:
             output_dir=output_dir,
             add_date_prefix=args.add_date,
             date_format=args.date_format,
-            max_posts=args.max_posts
+            max_posts=args.max_posts,
+            convert_to_webp=not args.no_webp
         )
     else:
         success = download_blog_post(
             args.url, 
             args.output_folder,
             add_date_prefix=args.add_date,
-            date_format=args.date_format
+            date_format=args.date_format,
+            convert_to_webp=not args.no_webp
         )
     sys.exit(0 if success else 1)
 

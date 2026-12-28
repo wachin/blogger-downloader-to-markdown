@@ -18,6 +18,8 @@ Tool to download blog posts to Markdown format with images.
 - Real-time progress
 - Auto-create folders
 - Automatic image download
+- Convert images to WebP (enabled by default)
+- Pause and Stop buttons during download
 
 **Quick Start:**
 ```bash
@@ -152,6 +154,8 @@ deactivate
 - Clear error messages
 - **NEW:** Date prefix option for folders
 - **NEW:** Date format selector
+- **NEW:** Convert images to WebP (enabled by default)
+- **NEW:** Pause and Stop buttons during download
 
 ### CLI Version
 - Scriptable and automatable
@@ -160,10 +164,12 @@ deactivate
 - No graphical dependencies
 - **NEW:** `--add-date` flag for date prefix
 - **NEW:** `--date-format` option for date format
+- **NEW:** WebP image conversion by default (`--no-webp` to disable)
 
 ### Both Versions
 - Clean Markdown conversion
 - Automatic image download
+- WebP image conversion by default
 - Folder organization
 - Updated links
 - Format preservation
