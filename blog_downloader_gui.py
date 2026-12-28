@@ -24,7 +24,7 @@ from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
                              QHBoxLayout, QLabel, QLineEdit, QPushButton, 
                              QTextEdit, QFileDialog, QProgressBar, QComboBox,
                              QGroupBox, QMessageBox, QCheckBox, QDialog)
-from PyQt5.QtCore import QThread, pyqtSignal, QTranslator, QLocale, Qt, QUrl
+from PyQt5.QtCore import QThread, pyqtSignal, QTranslator, QLocale, Qt, QUrl, QSettings
 from PyQt5.QtGui import QIcon, QFont, QPixmap
 from PyQt5.QtSvg import QSvgWidget
 
@@ -230,6 +230,15 @@ class DownloadThread(QThread):
                 img['src'] = f"images/{local_filename}"
                 self.progress.emit(f"  ✓ {self.tr('Downloaded')}: {local_filename}")
 
+        # Asegurar que la carpeta images contenga solo archivos .webp
+        if self.convert_to_webp:
+            for _name in os.listdir(images_folder):
+                if not _name.lower().endswith('.webp'):
+                    try:
+                        os.remove(os.path.join(images_folder, _name))
+                    except Exception:
+                        pass
+
         self._check_control()
         # Convert to Markdown
         self.progress.emit(f"\n{self.tr('Converting to Markdown...')}")
@@ -285,21 +294,43 @@ class DownloadThread(QThread):
                 else:
                     ext = '.jpg'
 
+            converted = False
             if convert_to_webp and _PIL_AVAILABLE:
                 try:
                     im = Image.open(BytesIO(response.content))
+                    im.load()
                     filename = f"image_{index:03d}.webp"
                     filepath = os.path.join(images_folder, filename)
-                    if getattr(im, 'n_frames', 1) > 1:
+                    n_frames = getattr(im, 'n_frames', 1) or 1
+                    if n_frames > 1:
                         im.save(filepath, 'WEBP', save_all=True, loop=0, quality=85)
                     else:
-                        if im.mode in ('P', 'CMYK'):
-                            im = im.convert('RGBA' if im.mode == 'P' else 'RGB')
+                        if im.mode == 'P':
+                            im = im.convert('RGBA')
+                        elif im.mode in ('CMYK',):
+                            im = im.convert('RGB')
+                        elif im.mode not in ('RGB', 'RGBA', 'L', 'LA'):
+                            im = im.convert('RGB')
                         im.save(filepath, 'WEBP', quality=85)
+                    converted = True
                     return filename
                 except Exception:
-                    pass
+                    # Último intento: convertir a RGB y guardar como WebP
+                    try:
+                        im = Image.open(BytesIO(response.content)).convert('RGB')
+                        filename = f"image_{index:03d}.webp"
+                        filepath = os.path.join(images_folder, filename)
+                        im.save(filepath, 'WEBP', quality=85)
+                        converted = True
+                        return filename
+                    except Exception:
+                        pass
 
+            # Si se pedía WebP y la conversión falló, no guardar original
+            if convert_to_webp and _PIL_AVAILABLE and not converted:
+                return None
+
+            # Guardar original solo si la conversión está desactivada o falló
             filename = f"image_{index:03d}{ext if ext else '.jpg'}"
             filepath = os.path.join(images_folder, filename)
             with open(filepath, 'wb') as f:
@@ -461,7 +492,11 @@ class BlogDownloaderGUI(QMainWindow):
         super().__init__()
         self.download_thread = None
         self.system_lang = system_lang
+        self.settings = QSettings("BlogTools", "BlogDownloader")
         self.init_ui()
+        last_folder = self.settings.value("last_output_dir", "")
+        if last_folder:
+            self.folder_input.setText(str(last_folder))
     
     def init_ui(self):
         """Initialize the user interface"""
@@ -659,13 +694,17 @@ class BlogDownloaderGUI(QMainWindow):
     
     def browse_folder(self):
         """Open folder selection dialog"""
+        start_dir = self.settings.value("last_output_dir", os.path.expanduser("~"))
+        if not start_dir or not os.path.isdir(str(start_dir)):
+            start_dir = os.path.expanduser("~")
         folder = QFileDialog.getExistingDirectory(
             self,
             self.tr("Select Output Folder"),
-            os.path.expanduser("~")
+            str(start_dir)
         )
         if folder:
             self.folder_input.setText(folder)
+            self.settings.setValue("last_output_dir", folder)
     
     def start_download(self):
         """Start the download process"""
@@ -705,6 +744,9 @@ class BlogDownloaderGUI(QMainWindow):
                 return
             base_path = output_folder
         
+        # Remember the last output directory used
+        self.settings.setValue("last_output_dir", base_path)
+
         # Get date-related options
         add_date_prefix = self.add_date_checkbox.isChecked()
         date_format = self.date_format_combo.currentData()

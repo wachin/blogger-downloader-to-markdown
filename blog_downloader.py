@@ -201,25 +201,48 @@ def download_image(img_url, images_folder, index, convert_to_webp=False):
                 ext = '.jpg'
 
         # Convertir a WebP si se solicita y es posible
+        converted = False
         if convert_to_webp and _PIL_AVAILABLE:
             try:
                 im = Image.open(BytesIO(response.content))
+                im.load()
                 filename = f"image_{index:03d}.webp"
                 filepath = os.path.join(images_folder, filename)
                 # Soporte para imágenes animadas (GIF/WebP animado)
-                if getattr(im, 'n_frames', 1) > 1:
+                n_frames = getattr(im, 'n_frames', 1) or 1
+                if n_frames > 1:
                     im.save(filepath, 'WEBP', save_all=True, loop=0, quality=85)
                 else:
-                    # Convertir modos no soportados por WebP
-                    if im.mode in ('P', 'CMYK'):
-                        im = im.convert('RGBA' if im.mode == 'P' else 'RGB')
+                    # Normalizar modo a uno soportado por WebP
+                    if im.mode == 'P':
+                        im = im.convert('RGBA')
+                    elif im.mode in ('CMYK',):
+                        im = im.convert('RGB')
+                    elif im.mode not in ('RGB', 'RGBA', 'L', 'LA'):
+                        im = im.convert('RGB')
                     im.save(filepath, 'WEBP', quality=85)
+                converted = True
                 print(f"  ✓ Imagen descargada: {filename}")
                 return filename
             except Exception as conv_err:
-                print(f"  ⚠ No se pudo convertir a WebP ({conv_err}), guardando original")
+                # Último intento: convertir a RGB y guardar como WebP
+                try:
+                    im = Image.open(BytesIO(response.content)).convert('RGB')
+                    filename = f"image_{index:03d}.webp"
+                    filepath = os.path.join(images_folder, filename)
+                    im.save(filepath, 'WEBP', quality=85)
+                    converted = True
+                    print(f"  ✓ Imagen descargada: {filename}")
+                    return filename
+                except Exception:
+                    print(f"  ⚠ No se pudo convertir a WebP ({conv_err}), guardando original")
 
-        # Guardar imagen original
+        # Si se pedía WebP y la conversión falló, no guardar original
+        # (así la carpeta images queda solo con archivos .webp)
+        if convert_to_webp and _PIL_AVAILABLE and not converted:
+            return None
+
+        # Guardar imagen original (solo si la conversión está desactivada o falló)
         filename = f"image_{index:03d}{ext if ext else '.jpg'}"
         filepath = os.path.join(images_folder, filename)
         with open(filepath, 'wb') as f:
@@ -833,7 +856,15 @@ def download_blog_post(url, output_folder=None, add_date_prefix=False, date_form
                 image_map[img_url] = f"images/{local_filename}"
                 # Actualizar el src en el HTML
                 img['src'] = f"images/{local_filename}"
-        
+        # Asegurar que la carpeta images contenga solo archivos .webp
+        if convert_to_webp:
+            for _name in os.listdir(images_folder):
+                if not _name.lower().endswith('.webp'):
+                    try:
+                        os.remove(os.path.join(images_folder, _name))
+                    except Exception:
+                        pass
+
         # Convertir a Markdown
         print("\n📝 Convirtiendo a Markdown...")
         replace_iframes_with_links(soup, post_body)
